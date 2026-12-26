@@ -1,0 +1,563 @@
+/* Assemble le tout : barre 40px, WebContentsView, ouverture, site, copie locale, réseau, Mes vidéos, raccourcis, veille, mises à jour. */
+const {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  ipcMain,
+  protocol,
+  session,
+  screen,
+  shell,
+  globalShortcut,
+  powerSaveBlocker,
+  Menu,
+  nativeImage,
+} = require('electron');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const fsp = fs.promises;
+const videos = require('./videos.js');
+const Copie = require('./copie.js');
+const Reseau = require('./reseau.js');
+const { ouvre } = require('./ouverture.js');
+
+let autoUpdater = null;
+try {
+  autoUpdater = require('electron-updater').autoUpdater;
+} catch {
+  autoUpdater = null;
+}
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'ceamora-media',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+  },
+]);
+
+const BAR_HEIGHT = 40;
+const DAY_KEY = () => new Date().toISOString().slice(0, 10);
+
+function readSettingsSafe(regPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // Recover silently from missing or corrupt settings file
+    try {
+      if (fs.existsSync(regPath)) fs.unlinkSync(regPath);
+    } catch {}
+  }
+  return {};
+}
+
+function resolveWindowBounds(saved) {
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay().workArea;
+  const fallbackW = Math.min(1360, primary.width - 60);
+  const fallbackH = Math.min(860, primary.height - 50);
+  const fallback = {
+    x: Math.round(primary.x + (primary.width - fallbackW) / 2),
+    y: Math.round(primary.y + (primary.height - fallbackH) / 2),
+    width: fallbackW,
+    height: fallbackH,
+  };
+
+  if (!saved || typeof saved.width !== 'number' || typeof saved.height !== 'number') {
+    return fallback;
+  }
+
+  const w = Math.max(420, Math.round(saved.width));
+  const h = Math.max(520, Math.round(saved.height));
+  const x = Math.round(saved.x ?? fallback.x);
+  const y = Math.round(saved.y ?? fallback.y);
+
+  const visibleOnSomeDisplay = displays.some((d) => {
+    const wa = d.workArea;
+    return x + w > wa.x + 80 && x < wa.x + wa.width - 80 && y + h > wa.y + 40 && y < wa.y + wa.height - 40;
+  });
+
+  if (!visibleOnSomeDisplay) return fallback;
+  return { x, y, width: w, height: h };
+}
+
+exports.lance = async function ({ site, sonde, intervalles } = {}) {
+  await app.whenReady();
+
+  const REG = path.join(app.getPath('userData'), 'reglages.json');
+  const R = readSettingsSafe(REG);
+  if (!R.deviceId) R.deviceId = crypto.randomBytes(16).toString('hex');
+  if (!R.installedAt) R.installedAt = Date.now();
+  const today = DAY_KEY();
+  const isFirstOpenOfDay = R.lastOpenDay !== today;
+  const isVeryFirstOpen = !R.firstOpenSent;
+  R.lastOpenDay = today;
+
+  const garde = () => fsp.writeFile(REG, JSON.stringify(R)).catch(() => {});
+  garde();
+
+  const ORI = new URL(site).origin;
+  const SONDE = sonde || new URL('/api/sante', site).href;
+  const HL = path.join(__dirname, 'hors-ligne.html');
+  const BAR_HTML = path.join(__dirname, 'titlebar.html');
+  const ses = session.defaultSession;
+
+  videos.protocole();
+  const copie = Copie.cree(ses, { site });
+
+  const bounds = resolveWindowBounds(R.bounds);
+  const iconFile =
+    process.platform === 'darwin'
+      ? path.join(__dirname, '..', 'icones', 'icone-mac-1024.png')
+      : path.join(__dirname, '..', 'icones', 'ceamora.ico');
+
+  const f = new BrowserWindow({
+    ...bounds,
+    minWidth: 420,
+    minHeight: 520,
+    show: false,
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    backgroundColor: '#0b0b0f',
+    icon: fs.existsSync(iconFile) ? iconFile : undefined,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      devTools: !app.isPackaged,
+    },
+  });
+
+  if (R.maximized) {
+    try {
+      f.maximize();
+    } catch {}
+  }
+
+  const barView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-titlebar.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      devTools: !app.isPackaged,
+    },
+  });
+
+  const siteView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-site.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      devTools: !app.isPackaged,
+    },
+  });
+
+  f.contentView.addChildView(barView);
+  f.contentView.addChildView(siteView);
+
+  const w = siteView.webContents;
+  const barW = barView.webContents;
+
+  const layoutViews = () => {
+    if (f.isDestroyed()) return;
+    const [cw, ch] = f.getContentSize();
+    const isFs = f.isFullScreen();
+    const bh = isFs ? 0 : BAR_HEIGHT;
+    barView.setBounds({ x: 0, y: 0, width: cw, height: bh });
+    barView.setVisible(!isFs);
+    siteView.setBounds({ x: 0, y: bh, width: cw, height: Math.max(0, ch - bh) });
+  };
+
+  layoutViews();
+  f.on('resize', layoutViews);
+  f.on('enter-full-screen', layoutViews);
+  f.on('leave-full-screen', layoutViews);
+
+  let ici = '';
+  let choisi = false;
+  let pretMain = false;
+  let blockerId = null;
+
+  const surHL = () => w.getURL().startsWith('file:');
+  const bandeau = fs
+    .readFileSync(path.join(__dirname, 'CeamoraHorsLigne.mjs'), 'utf8')
+    .replace(/^export (default [A-Za-z]+;?)?/gm, '');
+
+  const montreBandeau = (v) =>
+    w
+      .executeJavaScript(
+        `(()=>{${bandeau};CeamoraBandeau({enLigne:${v},accent:${JSON.stringify(R.accent || '#ff6a4d')}})})()`,
+      )
+      .catch(() => {});
+
+  const versSite = async (u = R.page && R.page.startsWith(ORI) ? R.page : site) => {
+    ici = 'site';
+    choisi = false;
+    await w.loadURL(u).catch(() => reseau.doute());
+  };
+
+  const versHL = async (c = false) => {
+    ici = 'hl';
+    choisi = c;
+    await w.loadFile(HL).catch(() => {});
+  };
+
+  const versRoute = async (hash) => {
+    const target = `${ORI}/#${hash}`;
+    if (surHL()) {
+      await versSite(target);
+    } else {
+      await w.executeJavaScript(`window.location.hash = ${JSON.stringify('#' + hash)}`).catch(() => versSite(target));
+    }
+  };
+
+  const postEvent = (kind, version = app.getVersion()) => {
+    const platform = process.platform === 'darwin' ? 'macos' : 'windows';
+    fetch(`${ORI}/api/telechargement/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform,
+        version,
+        kind,
+        deviceId: R.deviceId,
+      }),
+    }).catch(() => {});
+  };
+
+  const reseau = Reseau.cree(
+    site,
+    (v) => {
+      copie.horsLigne(!v);
+      if (!barW.isDestroyed()) barW.send('bar:network', !!v);
+      if (!pretMain) return;
+      if (surHL()) return w.send('app:reseau', v);
+      montreBandeau(v);
+    },
+    { adresse: SONDE, ...intervalles },
+  );
+
+  // Titlebar IPC
+  ipcMain.handle('bar:state', () => ({ online: reseau.enLigne, platform: process.platform }));
+  ipcMain.on('bar:action', (e, action) => {
+    if (e.sender !== barW) return;
+    if (action === 'back') {
+      if (w.canGoBack()) w.goBack();
+      else w.executeJavaScript('history.back()').catch(() => {});
+    } else if (action === 'forward') {
+      if (w.canGoForward()) w.goForward();
+      else w.executeJavaScript('history.forward()').catch(() => {});
+    } else if (action === 'reload') {
+      w.reload();
+    } else if (action === 'videos') {
+      versHL(true);
+    } else if (action === 'minimize') {
+      f.minimize();
+    } else if (action === 'maximize') {
+      f.isMaximized() ? f.unmaximize() : f.maximize();
+    } else if (action === 'close') {
+      f.close();
+    }
+  });
+
+  // Offline screen IPC
+  const deMoi = (e) => e.sender === w && e.senderFrame?.url.startsWith('file:');
+  const sur = (n, g) =>
+    ipcMain.handle('app:' + n, (e, ...x) => {
+      if (!deMoi(e)) throw Error('refusé');
+      return g(...x);
+    });
+
+  sur('infos', () => ({ enLigne: reseau.enLigne, accent: R.accent, choisi }));
+  sur('reessaie', () => reseau.verifie());
+  sur('entre', () => versSite());
+  sur('v:liste', () => videos.liste());
+  sur('v:choisis', () => videos.choisis(f));
+  sur('v:ajoute', (x) => videos.ajoute(Array.isArray(x) ? x : []));
+  sur('v:retire', (x) => videos.retire(x));
+  sur('v:retrouve', (x) => videos.retrouve(x, f));
+  sur('v:montre', (x) => videos.montre(x));
+  sur('v:note', (x, n) => videos.note(x, n));
+
+  // Desktop bridge IPC
+  ipcMain.handle('desktop:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    packaged: app.isPackaged,
+    online: reseau.enLigne,
+  }));
+  ipcMain.handle('desktop:check-updates', async () => {
+    if (!autoUpdater || !app.isPackaged) {
+      return { ok: false, message: 'Vérification disponible dans la version installée.' };
+    }
+    try {
+      const res = await autoUpdater.checkForUpdates();
+      return { ok: true, version: res?.updateInfo?.version || app.getVersion() };
+    } catch {
+      return { ok: false, message: 'Impossible de contacter le serveur de mises à jour.' };
+    }
+  });
+  ipcMain.on('desktop:open-videos', (e) => {
+    if (e.sender === w) versHL(true);
+  });
+  let isPlaying = false;
+  ipcMain.on('desktop:playback-state', (e, playing) => {
+    if (e.sender !== w) return;
+    isPlaying = Boolean(playing);
+    if (playing) {
+      if (blockerId === null || !powerSaveBlocker.isStarted(blockerId)) {
+        blockerId = powerSaveBlocker.start('prevent-display-sleep');
+      }
+    } else if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {
+      powerSaveBlocker.stop(blockerId);
+      blockerId = null;
+    }
+  });
+  ipcMain.on('desktop:install-update', (e) => {
+    if (e.sender !== w || !autoUpdater || !app.isPackaged) return;
+    try {
+      autoUpdater.quitAndInstall();
+    } catch {}
+  });
+  ipcMain.handle('desktop:logout-clean', async () => {
+    // Wipe cached site copy without touching user's local "Mes vidéos"
+    await copie.vide().catch(() => {});
+    return { ok: true };
+  });
+
+  ipcMain.on('app:doute', (e) => e.sender === w && reseau.doute());
+  ipcMain.on('ouv:pret', (e, r) => {
+    if (e.sender === w && /^#[0-9a-f]{6}$/i.test(r?.accent || '') && !surHL()) {
+      R.accent = r.accent;
+      garde();
+    }
+  });
+
+  // Security: domain lock, deny popups, external https links open in default browser
+  w.on('will-navigate', (e, u) => {
+    if (!u.startsWith(ORI) && !u.startsWith('file:')) e.preventDefault();
+  });
+  w.setWindowOpenHandler(({ url }) => {
+    if (/^https:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  barW.on('will-navigate', (e) => e.preventDefault());
+  barW.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  // Persist last page & window bounds
+  const note = (_e, u) => {
+    if (u.startsWith(ORI)) {
+      R.page = u;
+      garde();
+    }
+  };
+  w.on('did-navigate', note);
+  w.on('did-navigate-in-page', note);
+
+  const saveBounds = () => {
+    if (f.isDestroyed()) return;
+    R.maximized = f.isMaximized();
+    if (!R.maximized && !f.isFullScreen()) {
+      R.bounds = f.getBounds();
+    }
+    garde();
+  };
+  f.on('move', saveBounds);
+  f.on('resize', saveBounds);
+  f.on('close', saveBounds);
+
+  // Keyboard shortcuts
+  w.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11') {
+      event.preventDefault();
+      f.setFullScreen(!f.isFullScreen());
+    } else if (input.alt && input.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (w.canGoBack()) w.goBack();
+    } else if ((input.control || input.meta) && input.key.toLowerCase() === 'r') {
+      event.preventDefault();
+      w.reload();
+    } else if (input.key === 'Escape' && f.isFullScreen()) {
+      event.preventDefault();
+      f.setFullScreen(false);
+    }
+  });
+
+  // Global media keys
+  const bindMedia = (key, cmd) => {
+    try {
+      globalShortcut.register(key, () => {
+        if (!w.isDestroyed()) w.send('desktop:media-key', cmd);
+      });
+    } catch {}
+  };
+  bindMedia('MediaPlayPause', 'play-pause');
+  bindMedia('MediaNextTrack', 'next');
+  bindMedia('MediaPreviousTrack', 'prev');
+
+  // Windows Jump List & Thumbnail toolbar
+  if (process.platform === 'win32') {
+    try {
+      app.setUserTasks([
+        { program: process.execPath, arguments: '--go=/', iconPath: process.execPath, iconIndex: 0, title: 'Reprendre', description: 'Reprendre la lecture sur Ceamora' },
+        { program: process.execPath, arguments: '--go=/search', iconPath: process.execPath, iconIndex: 0, title: 'Rechercher', description: 'Rechercher un film, une série ou un manga' },
+        { program: process.execPath, arguments: '--go=/favs', iconPath: process.execPath, iconIndex: 0, title: 'Ma liste', description: 'Ouvrir ta liste Ceamora' },
+        { program: process.execPath, arguments: '--videos', iconPath: process.execPath, iconIndex: 0, title: 'Mes vidéos', description: 'Lire tes vidéos hors ligne' },
+      ]);
+      const ico = fs.existsSync(iconFile) ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty();
+      f.setThumbarButtons([
+        { tooltip: 'Précédent', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'prev') },
+        { tooltip: 'Lecture / Pause', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'play-pause') },
+        { tooltip: 'Suivant', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'next') },
+      ]);
+    } catch {}
+  }
+
+  // macOS Dock menu
+  if (process.platform === 'darwin' && app.dock) {
+    try {
+      app.dock.setMenu(
+        Menu.buildFromTemplate([
+          { label: 'Reprendre', click: () => versRoute('/') },
+          { label: 'Rechercher', click: () => versRoute('/search') },
+          { label: 'Ma liste', click: () => versRoute('/favs') },
+          { label: 'Mes vidéos', click: () => versHL(true) },
+        ]),
+      );
+    } catch {}
+  }
+
+  // Error & crash recovery
+  w.on('did-fail-load', async (_e, code, _d, _u, main) => {
+    if (!main || code === -3 || surHL()) return;
+    await reseau.verifie();
+    if ((!reseau.enLigne && !(await copie.existe())) || reseau.enLigne) versHL();
+  });
+  w.on('render-process-gone', () => {
+    const t = Date.now();
+    if (t - (w.chute || 0) > 1e4) {
+      w.chute = t;
+      ici === 'hl' ? versHL() : versSite();
+    }
+  });
+  app.on('child-process-gone', () => {
+    // Graceful recovery if GPU process crashes
+    if (!f.isDestroyed()) layoutViews();
+  });
+
+  // Auto-updater (launch + every 4 hours when packaged)
+  if (autoUpdater && app.isPackaged) {
+    const updaterLog = path.join(app.getPath('userData'), 'updater.log');
+    const logUpd = (msg) => {
+      try {
+        fs.appendFileSync(updaterLog, `${new Date().toISOString()} [v${app.getVersion()}] ${msg}\n`);
+      } catch {}
+    };
+    autoUpdater.autoDownload = true;
+    autoUpdater.on('checking-for-update', () => logUpd('checking-for-update'));
+    autoUpdater.on('update-available', (info) => logUpd(`update-available: ${info?.version || '?'}`));
+    autoUpdater.on('update-not-available', (info) => logUpd(`update-not-available: ${info?.version || '?'}`));
+    autoUpdater.on('error', (err) => logUpd(`error: ${err?.message || String(err)}`));
+    autoUpdater.on('update-downloaded', (info) => {
+      const nextVer = info?.version || app.getVersion();
+      logUpd(`update-downloaded: ${nextVer}`);
+      postEvent('auto_update', nextVer);
+      if (!w.isDestroyed()) {
+        w.send('desktop:update-ready', { version: nextVer });
+      }
+      if (process.env.CEAMORA_AUTO_INSTALL_UPDATE === '1') {
+        logUpd(`auto-install-triggered: ${nextVer}`);
+        setTimeout(() => {
+          try {
+            autoUpdater.quitAndInstall(true, true);
+          } catch (e) {
+            logUpd(`quitAndInstall-error: ${e?.message || String(e)}`);
+          }
+        }, 1200);
+      }
+    });
+    const firstCheckDelay = process.env.CEAMORA_AUTO_INSTALL_UPDATE === '1' ? 2500 : 8000;
+    setTimeout(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), firstCheckDelay);
+    setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 4 * 60 * 60 * 1000);
+  }
+
+  // Ask the user to rate Ceamora ONCE after 3 days of use, never during video playback
+  if (!R.ratingPrompted && Date.now() - R.installedAt >= 3 * 86400_000) {
+    const ratingTimer = setInterval(() => {
+      if (R.ratingPrompted || f.isDestroyed() || w.isDestroyed()) {
+        clearInterval(ratingTimer);
+        return;
+      }
+      if (!isPlaying && pretMain && !surHL()) {
+        R.ratingPrompted = true;
+        garde();
+        w.send('desktop:prompt-rating');
+        clearInterval(ratingTimer);
+      }
+    }, 30_000);
+  }
+
+  app.on('before-quit', () => {
+    globalShortcut.unregisterAll();
+    if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {
+      powerSaveBlocker.stop(blockerId);
+    }
+    videos.enregistre();
+    copie.enregistre();
+  });
+
+  await barView.webContents.loadFile(BAR_HTML).catch(() => {});
+  const v = await reseau.verifie();
+  v || (await copie.existe()) ? versSite() : versHL();
+
+  await ouvre(f, {
+    accent: v ? R.accent || '#ff6a4d' : '#5f7698',
+    rapide: !isFirstOpenOfDay,
+    hautBarre: BAR_HEIGHT,
+    siteView,
+  });
+
+  pretMain = true;
+  if (!v && !surHL()) montreBandeau(false);
+
+  if (isVeryFirstOpen) {
+    R.firstOpenSent = true;
+    garde();
+    postEvent('first_open');
+  }
+
+  const handleDeepLink = (urlStr) => {
+    if (!urlStr || typeof urlStr !== 'string') return;
+    if (urlStr === '--videos') {
+      versHL(true);
+      return;
+    }
+    if (urlStr.startsWith('--go=')) {
+      versRoute(urlStr.slice(5));
+      return;
+    }
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol === 'ceamora:' && u.hostname === 'connexion') {
+        const code = u.searchParams.get('code') || '';
+        if (code && !w.isDestroyed()) {
+          w.send('desktop:auth-code', code);
+        }
+      }
+    } catch {}
+  };
+
+  return {
+    fenetre: f,
+    reseau,
+    copie,
+    mesVideos: () => versHL(true),
+    versSite,
+    handleDeepLink,
+  };
+};

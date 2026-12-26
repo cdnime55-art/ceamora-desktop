@@ -1,0 +1,96 @@
+{
+  "name": "ceamora-desktop",
+  "productName": "Ceamora",
+  "version": "1.0.0",
+  "description": "Application de bureau Ceamora pour Windows et macOS avec ouverture animée et mode hors ligne.",
+  "main": "src/main.js",
+  "author": "Ceamora",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --check src/main.js && node --check src/application.js && node --check src/ouverture.js && node --check src/copie.js && node --check src/reseau.js && node --check src/videos.js && node --check src/preload-site.js && node --check src/preload-titlebar.js",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:mac": "electron-builder --mac --universal --publish never",
+    "release:win": "electron-builder --win --x64 --publish always",
+    "release:mac": "electron-builder --mac --universal --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "fr.ceamora.app",
+    "productName": "Ceamora",
+    "copyright": "Copyright © 2026 Ceamora",
+    "asar": true,
+    "protocols": [
+      {
+        "name": "Ceamora",
+        "schemes": ["ceamora"]
+      }
+    ],
+    "files": [
+      "src/**/*",
+      "icones/**/*",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "cdnime55-art",
+        "repo": "ceamora-desktop",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "icon": "icones/ceamora.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Ceamora-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Ceamora",
+      "installerLanguages": ["fr_FR", "en_US"],
+      "language": "1036",
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "icon": "icones/icone-mac-1024.png",
+      "category": "public.app-category.entertainment",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["universal"]
+        },
+        {
+          "target": "zip",
+          "arch": ["universal"]
+        }
+      ],
+      "artifactName": "Ceamora-${version}-universal.${ext}"
+    },
+    "dmg": {
+      "title": "Ceamora ${version}",
+      "window": {
+        "width": 560,
+        "height": 380
+      }
+    }
+  }
+}

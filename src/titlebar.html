@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Ceamora</title>
+<style>
+  @font-face {
+    font-family: 'Archivo';
+    src: url('./archivo.woff2') format('woff2');
+    font-weight: 400 800;
+    font-display: swap;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    height: 40px;
+    overflow: hidden;
+    background: #09090d;
+    color: rgba(255, 255, 255, 0.86);
+    font-family: 'Archivo', system-ui, -apple-system, sans-serif;
+    font-size: 12px;
+  }
+  .bar {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px 0 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(11, 11, 15, 0.96);
+    -webkit-app-region: drag;
+  }
+  body.mac .bar {
+    padding-left: 78px; /* native macOS traffic lights */
+  }
+  .grp {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    -webkit-app-region: no-drag;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    font-size: 12px;
+    color: #fff;
+    padding: 0 8px 0 2px;
+    pointer-events: none;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+    transition: background 0.25s, box-shadow 0.25s;
+  }
+  .dot.off {
+    background: #f59e0b;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.5);
+  }
+  .net {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    height: 26px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.72);
+    white-space: nowrap;
+  }
+  button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.72);
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.16s, color 0.16s;
+  }
+  button:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: #fff;
+  }
+  button:active {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  button.close:hover {
+    background: #e11d48;
+    color: #fff;
+  }
+  button.vid {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.9);
+    padding: 0 10px;
+    font-size: 11px;
+  }
+  button.vid:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
+  button.win {
+    width: 34px;
+    border-radius: 6px;
+  }
+  svg {
+    width: 14px;
+    height: 14px;
+    stroke: currentColor;
+    stroke-width: 2;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  body.mac .win-controls { display: none; }
+</style>
+</head>
+<body>
+  <div class="bar" id="dragBar">
+    <div class="grp">
+      <span class="brand">Ceamora</span>
+      <button id="btnBack" title="Retour (Alt + ←)" aria-label="Retour">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <button id="btnForward" title="Avancer (Alt + →)" aria-label="Avancer">
+        <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+      <button id="btnReload" title="Actualiser (Ctrl+R)" aria-label="Actualiser">
+        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+
+    <div class="grp">
+      <button id="btnVideos" class="vid" title="Ouvrir Mes vidéos hors ligne">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>
+        <span>Mes vidéos</span>
+      </button>
+      <div class="net" id="netBadge" title="État de la connexion">
+        <span class="dot" id="netDot"></span>
+        <span id="netLabel">En ligne</span>
+      </div>
+      <div class="grp win-controls">
+        <button id="btnMin" class="win" title="Réduire" aria-label="Réduire">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+        </button>
+        <button id="btnMax" class="win" title="Agrandir" aria-label="Agrandir">
+          <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+        </button>
+        <button id="btnClose" class="win close" title="Fermer" aria-label="Fermer">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+  <script>
+    const api = window.ceamoraBar;
+    if (api) {
+      if (api.platform === 'darwin') document.body.classList.add('mac');
+      const $ = id => document.getElementById(id);
+      $('btnBack').onclick = () => api.action('back');
+      $('btnForward').onclick = () => api.action('forward');
+      $('btnReload').onclick = () => api.action('reload');
+      $('btnVideos').onclick = () => api.action('videos');
+      $('btnMin').onclick = () => api.action('minimize');
+      $('btnMax').onclick = () => api.action('maximize');
+      $('btnClose').onclick = () => api.action('close');
+      $('dragBar').ondblclick = (e) => {
+        if (e.target.closest('button')) return;
+        api.action('maximize');
+      };
+      const setNet = (online) => {
+        $('netDot').classList.toggle('off', !online);
+        $('netLabel').textContent = online ? 'En ligne' : 'Hors ligne';
+      };
+      api.onNetwork(setNet);
+      api.getState().then((s) => {
+        if (s && typeof s.online === 'boolean') setNet(s.online);
+      }).catch(() => {});
+    }
+  </script>
+</body>
+</html>

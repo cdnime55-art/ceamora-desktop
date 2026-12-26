@@ -1,0 +1,5 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Ceamora</title><style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}</style></head><body><script type="module">
+import{CeamoraOuverture}from'./CeamoraOuverture.mjs';
+const r=await ceamora.reglages(),o=CeamoraOuverture({...r,conteneur:document.body,pret:ceamora.pret(),surPage:()=>ceamora.montre(),surFin:()=>ceamora.fin()});
+ceamora.surProgres(p=>o.progres(p));
+</script></body></html>
