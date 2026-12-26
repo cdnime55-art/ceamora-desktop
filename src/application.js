@@ -459,9 +459,18 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
       } catch {}
     };
     autoUpdater.autoDownload = true;
+    logUpd(`init userData=${app.getPath('userData')} autoInstall=${process.env.CEAMORA_AUTO_INSTALL_UPDATE === '1'}`);
+    let lastPct = -1;
     autoUpdater.on('checking-for-update', () => logUpd('checking-for-update'));
     autoUpdater.on('update-available', (info) => logUpd(`update-available: ${info?.version || '?'}`));
     autoUpdater.on('update-not-available', (info) => logUpd(`update-not-available: ${info?.version || '?'}`));
+    autoUpdater.on('download-progress', (p) => {
+      const bucket = Math.floor((p?.percent || 0) / 25) * 25;
+      if (bucket > lastPct) {
+        lastPct = bucket;
+        logUpd(`download-progress: ${Math.round(p?.percent || 0)}%`);
+      }
+    });
     autoUpdater.on('error', (err) => logUpd(`error: ${err?.message || String(err)}`));
     autoUpdater.on('update-downloaded', (info) => {
       const nextVer = info?.version || app.getVersion();
@@ -524,6 +533,54 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
 
   pretMain = true;
   if (!v && !surHL()) montreBandeau(false);
+
+  if (process.env.CEAMORA_CAPTURE_DIR) {
+    const dir = process.env.CEAMORA_CAPTURE_DIR;
+    const tag = (process.env.CEAMORA_CAPTURE_TAG || 'site').replace(/[^a-z0-9._-]/gi, '');
+    const runCapture = async () => {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        await new Promise((res) => setTimeout(res, 4000));
+        if (w.isDestroyed()) return;
+        const [siteImg, barImg, meta] = await Promise.all([
+          w.capturePage().catch(() => null),
+          !barW.isDestroyed() ? barW.capturePage().catch(() => null) : Promise.resolve(null),
+          w
+            .executeJavaScript(
+              `({ title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 400), bg: getComputedStyle(document.body).backgroundColor })`,
+            )
+            .catch((err) => ({ error: String(err) })),
+        ]);
+        if (siteImg && !siteImg.isEmpty()) {
+          fs.writeFileSync(path.join(dir, `windows-${tag}.png`), siteImg.toPNG());
+        }
+        if (barImg && !barImg.isEmpty()) {
+          fs.writeFileSync(path.join(dir, `windows-titlebar-${tag}.png`), barImg.toPNG());
+        }
+        fs.writeFileSync(
+          path.join(dir, `capture-info-${tag}.json`),
+          JSON.stringify(
+            {
+              version: app.getVersion(),
+              userData: app.getPath('userData'),
+              online: reseau.enLigne,
+              surHL: surHL(),
+              siteSize: siteImg ? siteImg.getSize() : null,
+              barSize: barImg ? barImg.getSize() : null,
+              meta,
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (err) {
+        try {
+          fs.writeFileSync(path.join(dir, `capture-error-${tag}.txt`), String(err));
+        } catch {}
+      }
+    };
+    runCapture();
+  }
 
   if (isVeryFirstOpen) {
     R.firstOpenSent = true;

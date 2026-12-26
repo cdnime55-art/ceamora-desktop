@@ -21,6 +21,7 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,45 +61,72 @@ jobs:
       - name: Smoke test silent install, animated launch & screenshots (v1.0.0)
         shell: pwsh
         run: |
-          $exe = "dist\$($env:EXE_NAME)"
+          $distAbs = (Resolve-Path "dist").Path
+          $exe = Join-Path $distAbs $env:EXE_NAME
           Write-Host "Installation silencieuse de $exe..."
           $p = Start-Process -FilePath $exe -ArgumentList "/S" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Échec installation silencieuse (code $($p.ExitCode))" }
-          $appExe = Join-Path $env:LOCALAPPDATA "Programs\Ceamora\Ceamora.exe"
-          if (-not (Test-Path $appExe)) { throw "Ceamora.exe introuvable: $appExe" }
+          Start-Sleep -Seconds 2
+
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\ceamora-desktop\Ceamora.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Ceamora\Ceamora.exe"),
+            (Join-Path $env:ProgramFiles "Ceamora\Ceamora.exe")
+          )
+          $appExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $appExe) {
+            Write-Host "Contenu de $env:LOCALAPPDATA\Programs :"
+            Get-ChildItem "$env:LOCALAPPDATA\Programs" -ErrorAction SilentlyContinue | Format-Table Name, FullName
+            $found = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter "Ceamora.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $appExe = $found.FullName }
+          }
+          if (-not $appExe) { throw "Ceamora.exe introuvable après installation silencieuse" }
+          $appDir = Split-Path $appExe -Parent
+          Write-Host "Installé dans : $appExe"
+          "CEAMORA_APP_EXE=$appExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CEAMORA_APP_DIR=$appDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
           $fv = (Get-Item $appExe).VersionInfo.ProductVersion
           Write-Host "Version installée: $fv"
-          $appUpdateYml = Join-Path $env:LOCALAPPDATA "Programs\Ceamora\resources\app-update.yml"
+          $appUpdateYml = Join-Path $appDir "resources\app-update.yml"
           if (Test-Path $appUpdateYml) {
             Write-Host "--- app-update.yml ---"
             Get-Content $appUpdateYml
           }
-          Write-Host "Lancement de $appExe..."
-          $app = Start-Process -FilePath $appExe -PassThru
-          function Capture-Screen($outPath) {
-            try {
-              Add-Type -AssemblyName System.Windows.Forms
-              Add-Type -AssemblyName System.Drawing
-              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-              $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-              $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-              $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-              $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
-              $gfx.Dispose()
-              $bmp.Dispose()
-              Write-Host "Capture enregistrée: $outPath"
-            } catch {
-              Write-Warning "Capture impossible ($outPath): $_"
-            }
-          }
-          Start-Sleep -Seconds 3
-          if ($app.HasExited) { throw "L'application s'est fermée immédiatement (code $($app.ExitCode))" }
-          Capture-Screen "dist\windows-intro.png"
-          Start-Sleep -Seconds 14
-          if ($app.HasExited) { throw "L'application s'est fermée pendant l'ouverture (code $($app.ExitCode))" }
-          Capture-Screen "dist\windows-site.png"
+
+          # Stop any instance launched by runAfterFinish
           Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
+
+          Write-Host "Lancement de $appExe avec captures intégrées..."
+          $env:CEAMORA_CAPTURE_DIR = $distAbs
+          $env:CEAMORA_CAPTURE_TAG = "site"
+          $app = Start-Process -FilePath $appExe -PassThru
+
+          $infoFile = Join-Path $distAbs "capture-info-site.json"
+          for ($i = 0; $i -lt 45; $i++) {
+            Start-Sleep -Seconds 1
+            if ($app.HasExited) { throw "L'application s'est fermée prématurément (code $($app.ExitCode))" }
+            if (Test-Path $infoFile) {
+              Start-Sleep -Seconds 1
+              break
+            }
+          }
+
+          if (Test-Path $infoFile) {
+            Write-Host "=== capture-info-site.json ==="
+            Get-Content $infoFile
+          } else {
+            Write-Warning "capture-info-site.json non produit dans le délai."
+          }
+
+          Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Write-Host "Fichiers de preuve dans dist/ :"
+          Get-ChildItem $distAbs -File | Where-Object { $_.Name -match 'windows-|capture-|SHA256|latest' } | Format-Table Name, Length
+          if (-not (Test-Path (Join-Path $distAbs "windows-site.png"))) {
+            throw "Capture windows-site.png manquante."
+          }
           Write-Host "Smoke test v$($env:APP_VERSION) réussi."
 
       - name: Publish public GitHub Release (initial version)
@@ -136,36 +164,52 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           Write-Host "=== ÉTAPE 6 : PRÉPARATION 1.0.1 POUR PREUVE DE MISE À JOUR ==="
+          $distAbs = (Resolve-Path "dist").Path
           $pkg = Get-Content -Path package.json -Raw | ConvertFrom-Json
           $pkg.version = "1.0.1"
           $pkg | ConvertTo-Json -Depth 20 | Set-Content -Path package.json -Encoding utf8
           npx electron-builder --win --x64 --publish never
+
           $exe101 = "dist\Ceamora-Setup-1.0.1.exe"
           $bm101 = "dist\Ceamora-Setup-1.0.1.exe.blockmap"
           if (-not (Test-Path $exe101)) { throw "Ceamora-Setup-1.0.1.exe introuvable" }
           if (-not (Test-Path $bm101)) { throw "Ceamora-Setup-1.0.1.exe.blockmap introuvable" }
           if (-not (Test-Path "dist\latest.yml")) { throw "latest.yml (1.0.1) introuvable" }
+
           $hash101 = (Get-FileHash -Path $exe101 -Algorithm SHA256).Hash.ToLower()
           "$hash101  Ceamora-Setup-1.0.1.exe" | Out-File -FilePath dist\SHA256SUMS-1.0.1.txt -Encoding utf8
           "$hash101  Ceamora-Setup-1.0.1.exe" | Out-File -FilePath dist\SHA256SUMS-ALL.txt -Encoding utf8
           Get-Content dist\SHA256SUMS.txt | Out-File -FilePath dist\SHA256SUMS-ALL.txt -Append -Encoding utf8
+
           Write-Host "Publishing desktop-v1.0.1 (latest) | SHA-256: $hash101"
           gh release create desktop-v1.0.1 $exe101 $bm101 dist\latest.yml dist\SHA256SUMS-1.0.1.txt `
             --title "Ceamora Desktop v1.0.1" `
-            --notes "Installateur Windows officiel Ceamora v1.0.1 (mise à jour vérifiée depuis v1.0.0).`n`n**Fichier :** \`Ceamora-Setup-1.0.1.exe\``n**SHA-256 :** \`$hash101\``n**Mises à jour automatiques :** \`latest.yml\` et \`.blockmap\` publiés à côté du \`.exe\`." `
+            --notes "Installateur Windows officiel Ceamora v1.0.1 (mise à jour automatique vérifiée depuis v1.0.0).`n`n**Fichier :** \`Ceamora-Setup-1.0.1.exe\``n**SHA-256 :** \`$hash101\``n**Mises à jour automatiques :** \`latest.yml\` et \`.blockmap\` publiés à côté du \`.exe\`." `
             --latest
 
-          Write-Host "Attente 10s pour propagation CDN GitHub Releases..."
-          Start-Sleep -Seconds 10
-          $appExe = Join-Path $env:LOCALAPPDATA "Programs\Ceamora\Ceamora.exe"
+          Write-Host "Attente 12s pour propagation CDN GitHub Releases..."
+          Start-Sleep -Seconds 12
+
+          $appExe = $env:CEAMORA_APP_EXE
+          $appDir = $env:CEAMORA_APP_DIR
           $beforeVer = (Get-Item $appExe).VersionInfo.ProductVersion
-          Write-Host "Version AVANT lancement auto-update: $beforeVer"
-          $updaterLog = Join-Path $env:APPDATA "ceamora-desktop\updater.log"
-          if (Test-Path $updaterLog) { Remove-Item $updaterLog -Force }
+          Write-Host "Version AVANT lancement auto-update: $beforeVer ($appExe)"
+
+          $logCandidates = @(
+            (Join-Path $env:APPDATA "Ceamora\updater.log"),
+            (Join-Path $env:APPDATA "ceamora-desktop\updater.log")
+          )
+          foreach ($lc in $logCandidates) {
+            if (Test-Path $lc) { Remove-Item $lc -Force }
+          }
+
+          Remove-Item Env:CEAMORA_CAPTURE_DIR -ErrorAction SilentlyContinue
+          Remove-Item Env:CEAMORA_CAPTURE_TAG -ErrorAction SilentlyContinue
           $env:CEAMORA_AUTO_INSTALL_UPDATE = "1"
           Start-Process -FilePath $appExe
+
           $updated = $false
-          for ($i = 0; $i -lt 36; $i++) {
+          for ($i = 0; $i -lt 48; $i++) {
             Start-Sleep -Seconds 5
             if (Test-Path $appExe) {
               $curVer = (Get-Item $appExe).VersionInfo.ProductVersion
@@ -176,33 +220,48 @@ jobs:
               }
             }
           }
-          Start-Sleep -Seconds 8
-          try {
-            Add-Type -AssemblyName System.Windows.Forms
-            Add-Type -AssemblyName System.Drawing
-            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-            $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-            $bmp.Save("dist\windows-after-update-1.0.1.png", [System.Drawing.Imaging.ImageFormat]::Png)
-            $gfx.Dispose()
-            $bmp.Dispose()
-          } catch {
-            Write-Warning "Capture post-update impossible: $_"
-          }
-          if (Test-Path $updaterLog) {
-            Copy-Item $updaterLog "dist\updater.log" -Force
-            Write-Host "=== updater.log ==="
-            Get-Content "dist\updater.log"
-          } else {
-            Write-Warning "updater.log non trouvé à $updaterLog"
-          }
+
+          Start-Sleep -Seconds 3
           Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          $uninstall = Join-Path $env:LOCALAPPDATA "Programs\Ceamora\Uninstall Ceamora.exe"
-          if (Test-Path $uninstall) {
-            Start-Process -FilePath $uninstall -ArgumentList "/S" -Wait
+
+          $foundLog = $logCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($foundLog) {
+            Copy-Item $foundLog (Join-Path $distAbs "updater.log") -Force
+            Write-Host "=== updater.log ($foundLog) ==="
+            Get-Content $foundLog
+          } else {
+            Write-Warning "updater.log non trouvé dans $($logCandidates -join ', ')"
           }
+
+          if ($updated) {
+            Write-Host "Relance de la v1.0.1 installée pour capture post-mise à jour..."
+            Remove-Item Env:CEAMORA_AUTO_INSTALL_UPDATE -ErrorAction SilentlyContinue
+            $env:CEAMORA_CAPTURE_DIR = $distAbs
+            $env:CEAMORA_CAPTURE_TAG = "after-update-1.0.1"
+            $app2 = Start-Process -FilePath $appExe -PassThru
+            $info2 = Join-Path $distAbs "capture-info-after-update-1.0.1.json"
+            for ($j = 0; $j -lt 45; $j++) {
+              Start-Sleep -Seconds 1
+              if ($app2.HasExited) { break }
+              if (Test-Path $info2) {
+                Start-Sleep -Seconds 1
+                break
+              }
+            }
+            if (Test-Path $info2) {
+              Write-Host "=== capture-info-after-update-1.0.1.json ==="
+              Get-Content $info2
+            }
+            Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+
+          $uninst = Get-ChildItem $appDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($uninst) {
+            Start-Process -FilePath $uninst.FullName -ArgumentList "/S" -Wait
+          }
+
           if (-not $updated) {
             throw "La mise à jour automatique 1.0.0 -> 1.0.1 ne s'est pas terminée dans le délai imparti."
           }
@@ -218,23 +277,27 @@ jobs:
             dist/Ceamora-Setup-*.exe.blockmap
             dist/latest.yml
             dist/SHA256SUMS*.txt
-            dist/windows-intro.png
-            dist/windows-site.png
-            dist/windows-after-update-1.0.1.png
+            dist/windows-*.png
+            dist/capture-info-*.json
+            dist/capture-error-*.txt
             dist/updater.log
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 25
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
       - name: Install dependencies
         run: npm install
+
       - name: Syntax checks
         run: npm test
+
       - name: Build macOS universal (.dmg & .zip)
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -244,6 +307,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npx electron-builder --mac --universal --publish never
+
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:

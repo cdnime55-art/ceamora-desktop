@@ -97,7 +97,29 @@ exports.ouvre = function (fenetre, { accent, rapide = false, rayon = process.pla
 
     o.setIgnoreMouseEvents(true);
     o.setBounds(a);
-    o.once('ready-to-show', () => o.showInactive());
+    o.once('ready-to-show', () => {
+      o.showInactive();
+      if (process.env.CEAMORA_CAPTURE_DIR) {
+        const fs = require('fs');
+        const dir = process.env.CEAMORA_CAPTURE_DIR;
+        const tag = (process.env.CEAMORA_CAPTURE_TAG || 'site').replace(/[^a-z0-9._-]/gi, '');
+        const prefix = tag === 'site' ? 'windows-intro' : `windows-intro-${tag}`;
+        const snap = (file) => {
+          if (!o || o.isDestroyed()) return;
+          o.webContents
+            .capturePage()
+            .then((img) => {
+              if (img && !img.isEmpty()) {
+                fs.mkdirSync(dir, { recursive: true });
+                fs.writeFileSync(path.join(dir, file), img.toPNG());
+              }
+            })
+            .catch(() => {});
+        };
+        setTimeout(() => snap(`${prefix}-early.png`), 1100);
+        setTimeout(() => snap(`${prefix}.png`), 2400);
+      }
+    });
     o.webContents.on('render-process-gone', fin);
     o.on('closed', fin);
     fenetre.on('closed', fin);
