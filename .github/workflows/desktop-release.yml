@@ -4,11 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publier la GitHub Release publique (non brouillon)'
-        type: boolean
-        default: true
-      run_update_test:
-        description: 'Prouver la mise à jour auto 1.0.0 -> 1.0.1 sur windows-latest'
+        description: 'Publier la version sur la page Releases'
         type: boolean
         default: true
   push:
@@ -22,6 +18,9 @@ jobs:
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.infos.outputs.version }}
+      sha256: ${{ steps.infos.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,258 +33,67 @@ jobs:
       - name: Syntax checks
         run: npm test
 
-      - name: Build Windows installer 1.0.0 (.exe, .blockmap, latest.yml)
+      - name: Build Windows installer (.exe, .blockmap, latest.yml)
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' }}
         run: npx electron-builder --win --x64 --publish never
 
-      - name: Verify artifacts & compute SHA-256 (v1.0.0)
+      - name: Verify files & compute SHA-256
+        id: infos
         shell: pwsh
         run: |
-          $pkg = Get-Content -Path package.json -Raw | ConvertFrom-Json
-          $ver = $pkg.version
-          $exe = Get-ChildItem -Path dist -Filter "Ceamora-Setup-$ver.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Installateur Ceamora-Setup-$ver.exe introuvable dans dist/" }
-          if (-not (Test-Path "dist\latest.yml")) { throw "latest.yml introuvable dans dist/" }
-          if (-not (Test-Path "dist\Ceamora-Setup-$ver.exe.blockmap")) { throw ".blockmap introuvable dans dist/" }
-          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($exe.Name)" | Out-File -FilePath dist\SHA256SUMS.txt -Encoding utf8
-          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "EXE_NAME=$($exe.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "Built $($exe.Name) | SHA-256: $hash"
+          $ver = (Get-Content -Path package.json -Raw | ConvertFrom-Json).version
+          $nom = "Ceamora-Setup-$ver.exe"
+          foreach ($f in $nom, "$nom.blockmap", "latest.yml") { if (-not (Test-Path "dist\$f")) { throw "$f introuvable dans dist/" } }
+          $hash = (Get-FileHash -Path "dist\$nom" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $nom" | Out-File -FilePath dist\SHA256SUMS.txt -Encoding ascii
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "EXE_NAME=$nom" | Out-File -FilePath $env:GITHUB_ENV -Append
           Get-Content dist\latest.yml
 
-      - name: Smoke test silent install, animated launch & screenshots (v1.0.0)
+      - name: Install, launch & screenshot
         shell: pwsh
         run: |
-          $distAbs = (Resolve-Path "dist").Path
-          $exe = Join-Path $distAbs $env:EXE_NAME
-          Write-Host "Installation silencieuse de $exe..."
-          $p = Start-Process -FilePath $exe -ArgumentList "/S" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Échec installation silencieuse (code $($p.ExitCode))" }
+          $dist = (Resolve-Path "dist").Path
+          $p = Start-Process -FilePath (Join-Path $dist $env:EXE_NAME) -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installation impossible (code $($p.ExitCode))" }
           Start-Sleep -Seconds 2
-
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA "Programs\ceamora-desktop\Ceamora.exe"),
-            (Join-Path $env:LOCALAPPDATA "Programs\Ceamora\Ceamora.exe"),
-            (Join-Path $env:ProgramFiles "Ceamora\Ceamora.exe")
-          )
-          $appExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $appExe) {
-            Write-Host "Contenu de $env:LOCALAPPDATA\Programs :"
-            Get-ChildItem "$env:LOCALAPPDATA\Programs" -ErrorAction SilentlyContinue | Format-Table Name, FullName
-            $found = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter "Ceamora.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) { $appExe = $found.FullName }
-          }
-          if (-not $appExe) { throw "Ceamora.exe introuvable après installation silencieuse" }
-          $appDir = Split-Path $appExe -Parent
-          Write-Host "Installé dans : $appExe"
-          "CEAMORA_APP_EXE=$appExe" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CEAMORA_APP_DIR=$appDir" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-          $fv = (Get-Item $appExe).VersionInfo.ProductVersion
-          Write-Host "Version installée: $fv"
-          $appUpdateYml = Join-Path $appDir "resources\app-update.yml"
-          if (Test-Path $appUpdateYml) {
-            Write-Host "--- app-update.yml ---"
-            Get-Content $appUpdateYml
-          }
-
-          # Stop any instance launched by runAfterFinish
+          $exe = @("ceamora-desktop", "Ceamora") | ForEach-Object { Join-Path $env:LOCALAPPDATA "Programs\$_\Ceamora.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw "Ceamora.exe introuvable après installation" }
+          Write-Host "Installé : $exe $((Get-Item $exe).VersionInfo.ProductVersion)"
           Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-
-          Write-Host "Lancement de $appExe avec captures intégrées..."
-          $env:CEAMORA_CAPTURE_DIR = $distAbs
+          $env:CEAMORA_CAPTURE_DIR = $dist
           $env:CEAMORA_CAPTURE_TAG = "site"
-          $app = Start-Process -FilePath $appExe -PassThru
-
-          $infoFile = Join-Path $distAbs "capture-info-site.json"
-          for ($i = 0; $i -lt 45; $i++) {
+          $app = Start-Process -FilePath $exe -PassThru
+          for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
-            if ($app.HasExited) { throw "L'application s'est fermée prématurément (code $($app.ExitCode))" }
-            if (Test-Path $infoFile) {
-              Start-Sleep -Seconds 1
-              break
-            }
+            if ($app.HasExited) { throw "L'application s'est fermée toute seule (code $($app.ExitCode))" }
+            if (Test-Path "$dist\capture-info-site.json") { Start-Sleep -Seconds 1; break }
           }
-
-          if (Test-Path $infoFile) {
-            Write-Host "=== capture-info-site.json ==="
-            Get-Content $infoFile
-          } else {
-            Write-Warning "capture-info-site.json non produit dans le délai."
-          }
-
+          Get-Content "$dist\capture-info-site.json" -ErrorAction SilentlyContinue
           Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-          Write-Host "Fichiers de preuve dans dist/ :"
-          Get-ChildItem $distAbs -File | Where-Object { $_.Name -match 'windows-|capture-|SHA256|latest' } | Format-Table Name, Length
-          if (-not (Test-Path (Join-Path $distAbs "windows-site.png"))) {
-            throw "Capture windows-site.png manquante."
-          }
-          Write-Host "Smoke test v$($env:APP_VERSION) réussi."
+          if (-not (Test-Path "$dist\windows-site.png")) { throw "Capture windows-site.png manquante" }
 
-      - name: Publish public GitHub Release (initial version)
-        if: ${{ github.ref_type == 'tag' || inputs.publish_release == true }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('desktop-v{0}', env.APP_VERSION) }}
-          name: Ceamora Desktop v${{ env.APP_VERSION }}
-          draft: false
-          prerelease: false
-          make_latest: "true"
-          body: |
-            Installateur Windows officiel **Ceamora** (installation en un clic, sans droits administrateur).
-
-            **Fichier :** `${{ env.EXE_NAME }}`
-            **SHA-256 :** `${{ env.SHA256 }}`
-            **Mises à jour automatiques :** `latest.yml` et `.blockmap` publiés à côté du `.exe`.
-
-            *Application non signée numériquement : si SmartScreen s'affiche, vérifie l'empreinte SHA-256 ci-dessus avant de cliquer sur « Informations complémentaires » → « Exécuter quand même ».*
-          files: |
-            dist/${{ env.EXE_NAME }}
-            dist/${{ env.EXE_NAME }}.blockmap
-            dist/latest.yml
-            dist/SHA256SUMS.txt
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build & publish v1.0.1 for live auto-update proof
-        if: ${{ github.ref_type != 'tag' && inputs.run_update_test == true && env.APP_VERSION == '1.0.0' }}
-        shell: pwsh
-        env:
-          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          Write-Host "=== ÉTAPE 6 : PRÉPARATION 1.0.1 POUR PREUVE DE MISE À JOUR ==="
-          $distAbs = (Resolve-Path "dist").Path
-          $pkg = Get-Content -Path package.json -Raw | ConvertFrom-Json
-          $pkg.version = "1.0.1"
-          $pkg | ConvertTo-Json -Depth 20 | Set-Content -Path package.json -Encoding utf8
-          npx electron-builder --win --x64 --publish never
-
-          $exe101 = "dist\Ceamora-Setup-1.0.1.exe"
-          $bm101 = "dist\Ceamora-Setup-1.0.1.exe.blockmap"
-          if (-not (Test-Path $exe101)) { throw "Ceamora-Setup-1.0.1.exe introuvable" }
-          if (-not (Test-Path $bm101)) { throw "Ceamora-Setup-1.0.1.exe.blockmap introuvable" }
-          if (-not (Test-Path "dist\latest.yml")) { throw "latest.yml (1.0.1) introuvable" }
-
-          $hash101 = (Get-FileHash -Path $exe101 -Algorithm SHA256).Hash.ToLower()
-          "$hash101  Ceamora-Setup-1.0.1.exe" | Out-File -FilePath dist\SHA256SUMS-1.0.1.txt -Encoding utf8
-          "$hash101  Ceamora-Setup-1.0.1.exe" | Out-File -FilePath dist\SHA256SUMS-ALL.txt -Encoding utf8
-          Get-Content dist\SHA256SUMS.txt | Out-File -FilePath dist\SHA256SUMS-ALL.txt -Append -Encoding utf8
-
-          Write-Host "Publishing desktop-v1.0.1 (latest) | SHA-256: $hash101"
-          gh release create desktop-v1.0.1 $exe101 $bm101 dist\latest.yml dist\SHA256SUMS-1.0.1.txt `
-            --title "Ceamora Desktop v1.0.1" `
-            --notes "Installateur Windows officiel Ceamora v1.0.1 (mise à jour automatique vérifiée depuis v1.0.0).`n`n**Fichier :** \`Ceamora-Setup-1.0.1.exe\``n**SHA-256 :** \`$hash101\``n**Mises à jour automatiques :** \`latest.yml\` et \`.blockmap\` publiés à côté du \`.exe\`." `
-            --latest
-
-          Write-Host "Attente 12s pour propagation CDN GitHub Releases..."
-          Start-Sleep -Seconds 12
-
-          $appExe = $env:CEAMORA_APP_EXE
-          $appDir = $env:CEAMORA_APP_DIR
-          $beforeVer = (Get-Item $appExe).VersionInfo.ProductVersion
-          Write-Host "Version AVANT lancement auto-update: $beforeVer ($appExe)"
-
-          $logCandidates = @(
-            (Join-Path $env:APPDATA "Ceamora\updater.log"),
-            (Join-Path $env:APPDATA "ceamora-desktop\updater.log")
-          )
-          foreach ($lc in $logCandidates) {
-            if (Test-Path $lc) { Remove-Item $lc -Force }
-          }
-
-          Remove-Item Env:CEAMORA_CAPTURE_DIR -ErrorAction SilentlyContinue
-          Remove-Item Env:CEAMORA_CAPTURE_TAG -ErrorAction SilentlyContinue
-          $env:CEAMORA_AUTO_INSTALL_UPDATE = "1"
-          Start-Process -FilePath $appExe
-
-          $updated = $false
-          for ($i = 0; $i -lt 48; $i++) {
-            Start-Sleep -Seconds 5
-            if (Test-Path $appExe) {
-              $curVer = (Get-Item $appExe).VersionInfo.ProductVersion
-              if ($curVer -like "1.0.1*") {
-                Write-Host "SUCCÈS ! Version APRÈS auto-update: $curVer (après $(($i+1)*5)s)"
-                $updated = $true
-                break
-              }
-            }
-          }
-
-          Start-Sleep -Seconds 3
-          Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-
-          $foundLog = $logCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if ($foundLog) {
-            Copy-Item $foundLog (Join-Path $distAbs "updater.log") -Force
-            Write-Host "=== updater.log ($foundLog) ==="
-            Get-Content $foundLog
-          } else {
-            Write-Warning "updater.log non trouvé dans $($logCandidates -join ', ')"
-          }
-
-          if ($updated) {
-            Write-Host "Relance de la v1.0.1 installée pour capture post-mise à jour..."
-            Remove-Item Env:CEAMORA_AUTO_INSTALL_UPDATE -ErrorAction SilentlyContinue
-            $env:CEAMORA_CAPTURE_DIR = $distAbs
-            $env:CEAMORA_CAPTURE_TAG = "after-update-1.0.1"
-            $app2 = Start-Process -FilePath $appExe -PassThru
-            $info2 = Join-Path $distAbs "capture-info-after-update-1.0.1.json"
-            for ($j = 0; $j -lt 45; $j++) {
-              Start-Sleep -Seconds 1
-              if ($app2.HasExited) { break }
-              if (Test-Path $info2) {
-                Start-Sleep -Seconds 1
-                break
-              }
-            }
-            if (Test-Path $info2) {
-              Write-Host "=== capture-info-after-update-1.0.1.json ==="
-              Get-Content $info2
-            }
-            Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-          }
-
-          $uninst = Get-ChildItem $appDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($uninst) {
-            Start-Process -FilePath $uninst.FullName -ArgumentList "/S" -Wait
-          }
-
-          if (-not $updated) {
-            throw "La mise à jour automatique 1.0.0 -> 1.0.1 ne s'est pas terminée dans le délai imparti."
-          }
-
-      - name: Upload Windows artifacts, screenshots & updater log
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: ceamora-windows-proof
+          name: ceamora-windows
           if-no-files-found: warn
           path: |
             dist/Ceamora-Setup-*.exe
             dist/Ceamora-Setup-*.exe.blockmap
             dist/latest.yml
-            dist/SHA256SUMS*.txt
+            dist/SHA256SUMS.txt
             dist/windows-*.png
-            dist/capture-info-*.json
-            dist/capture-error-*.txt
-            dist/updater.log
+            dist/capture-*
 
   build-macos:
     runs-on: macos-latest
-    timeout-minutes: 25
-    continue-on-error: true
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -298,22 +106,95 @@ jobs:
       - name: Syntax checks
         run: npm test
 
-      - name: Build macOS universal (.dmg & .zip)
+      # Sans compte développeur Apple : signature locale (« ad hoc »), à autoriser une fois sur le Mac
+      - name: Build macOS universal (.dmg)
         env:
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx electron-builder --mac --universal --publish never
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac dmg --universal --publish never
 
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+      - name: Install from the .dmg, launch & screenshot
+        run: |
+          DMG=$(ls dist/Ceamora-*-universal.dmg | head -1)
+          hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/ceamora-dmg
+          cp -R /tmp/ceamora-dmg/Ceamora.app /tmp/Ceamora.app
+          hdiutil detach /tmp/ceamora-dmg
+          codesign --verify --deep --strict --verbose=2 /tmp/Ceamora.app
+          lipo -archs /tmp/Ceamora.app/Contents/MacOS/Ceamora
+          export CEAMORA_CAPTURE_DIR="$PWD/dist" CEAMORA_CAPTURE_TAG=site
+          /tmp/Ceamora.app/Contents/MacOS/Ceamora & APP=$!
+          for i in $(seq 1 45); do sleep 1; kill -0 $APP || { echo "L'application s'est fermée toute seule"; exit 1; }; [ -f dist/capture-info-site.json ] && break; done
+          cat dist/capture-info-site.json || true
+          screencapture -x dist/mac-launch.png || true
+          kill $APP
+          (cd dist && shasum -a 256 Ceamora-*-universal.dmg | tee SHA256SUMS-mac.txt)
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ceamora-macos
           if-no-files-found: warn
           path: |
             dist/Ceamora-*-universal.dmg
-            dist/Ceamora-*-universal.zip
-            dist/latest-mac.yml
+            dist/SHA256SUMS-mac.txt
+            dist/*.png
+            dist/capture-*
+
+  publish:
+    needs: [build-windows, build-macos]
+    if: ${{ github.ref_type == 'tag' || inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: fichiers
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.build-windows.outputs.version }}
+          SHA: ${{ needs.build-windows.outputs.sha256 }}
+        run: |
+          cd fichiers
+          cat > notes.md <<NOTES
+          Application **Ceamora** pour Windows et Mac (bêta).
+
+          - Windows : \`Ceamora-Setup-$V.exe\`, installation en un clic. La 1.0.1 se met à jour toute seule.
+          - Mac (Intel et Apple Silicon) : \`Ceamora-$V-universal.dmg\`.
+
+          Nouveau : l'ouverture se pose sur le logo et la fenêtre passe devant, connexion Google par le navigateur, barre du haut traduite, bouton « Téléchargements », lecture sans internet améliorée.
+
+          SHA-256 Windows : \`$SHA\`
+          SHA-256 Mac : \`$(cut -d' ' -f1 SHA256SUMS-mac.txt)\`
+
+          Application non signée : Windows peut afficher SmartScreen (« Informations complémentaires » puis « Exécuter quand même »). Sur Mac : Réglages Système, Confidentialité et sécurité, « Ouvrir quand même ».
+          NOTES
+          gh release create "desktop-v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Ceamora Desktop v$V" --notes-file notes.md \
+            "Ceamora-Setup-$V.exe" "Ceamora-Setup-$V.exe.blockmap" latest.yml SHA256SUMS.txt "Ceamora-$V-universal.dmg" SHA256SUMS-mac.txt
+
+  test-update:
+    needs: [build-windows, publish]
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: The published 1.0.1 updates itself
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.build-windows.outputs.version }}
+        run: |
+          gh release download desktop-v1.0.1 --repo $env:GITHUB_REPOSITORY --pattern "Ceamora-Setup-1.0.1.exe"
+          Start-Process -FilePath .\Ceamora-Setup-1.0.1.exe -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 2
+          Stop-Process -Name "Ceamora" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\ceamora-desktop\Ceamora.exe"
+          Write-Host "Avant : $((Get-Item $exe).VersionInfo.ProductVersion)"
+          $env:CEAMORA_AUTO_INSTALL_UPDATE = "1"
+          Start-Process -FilePath $exe
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 5
+            if ((Test-Path $exe) -and (Get-Item $exe).VersionInfo.ProductVersion -like "$($env:V)*") { $ok = $true; Write-Host "Mise à jour en $($env:V) après $(($i + 1) * 5) s" }
+          }
+          Get-ChildItem $env:APPDATA -Recurse -Filter updater.log -ErrorAction SilentlyContinue | Get-Content
+          if (-not $ok) { throw "La 1.0.1 ne s'est pas mise à jour" }
