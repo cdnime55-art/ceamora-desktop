@@ -1,6 +1,6 @@
 const { app } = require('electron');
 
-const DEFAULT_SITE = 'https://ais-pre-vvrbwbjtuibfajrzck4koz-246795707655.europe-west2.run.app/';
+const DEFAULT_SITE = 'https://ceamora1.vercel.app/';
 const SITE = (process.env.CEAMORA_SITE_URL || DEFAULT_SITE).replace(/\/+$/, '') + '/';
 
 app.setAppUserModelId('fr.ceamora.app');
@@ -10,6 +10,10 @@ if (process.defaultApp && process.argv.length >= 2) {
 } else {
   app.setAsDefaultProtocolClient('ceamora');
 }
+
+// Pendant l'ouverture, le site charge dans une fenêtre cachée : Windows lui donnait la priorité la plus basse,
+// et sur un PC occupé il restait bloqué jusqu'à la fin de l'animation
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

@@ -2,7 +2,7 @@
 const{app,dialog,shell,protocol}=require('electron'),fs=require('fs'),fsp=fs.promises,path=require('path'),{Readable}=require('stream'),{randomUUID}=require('crypto');
 const EXT=/\.(mp4|m4v|webm|mkv|mov)$/i,MIME={mp4:'video/mp4',m4v:'video/mp4',mov:'video/mp4',webm:'video/webm',mkv:'video/x-matroska'},ST=/\.(srt|vtt)$/i;
 let L=null,f,tE;const lit=async()=>{if(L)return L;f=path.join(app.getPath('userData'),'videos.json');try{L=JSON.parse(await fsp.readFile(f,'utf8'));if(!Array.isArray(L))throw 0}catch{try{await fsp.rename(f,f+'.abime')}catch{}L=[]}return L};
-const ecrit=()=>{clearTimeout(tE);tE=setTimeout(vide,250)},vide=async()=>{clearTimeout(tE);if(!L)return;const t=f+'.tmp';await fsp.writeFile(t,JSON.stringify(L));await fsp.rename(t,f)};
+const ecrit=()=>{clearTimeout(tE);tE=setTimeout(vide,250)},/* d'un seul coup : à la fermeture, une écriture en attente était perdue */vide=()=>{clearTimeout(tE);if(!L)return;const t=f+'.tmp';try{fs.writeFileSync(t,JSON.stringify(L));fs.renameSync(t,f)}catch{}};
 const trouve=id=>L?.find(v=>v.id===id);
 async function sous(v){try{const d=path.dirname(v.chemin),b=path.basename(v.chemin).replace(EXT,'').toLowerCase();return(await fsp.readdir(d)).filter(n=>ST.test(n)&&n.toLowerCase().startsWith(b)).slice(0,12).map(n=>{const s=n.slice(b.length).replace(ST,'').replace(/^[ ._-]+/,'');return{nom:s||'Sous-titres',langue:/^[a-z]{2,3}$/i.test(s)?s.toLowerCase():undefined,url:`ceamora-media://st/${v.id}/${encodeURIComponent(n)}`}})}catch{return[]}}
 exports.liste=async()=>Promise.all((await lit()).map(async v=>{let ok=true;try{await fsp.access(v.chemin,fs.constants.R_OK)}catch{ok=false}const{chemin,...x}=v;return{...x,url:`ceamora-media://v/${v.id}`,manquant:!ok,sousTitres:ok?await sous(v):[]}}));

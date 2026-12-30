@@ -16,10 +16,10 @@ const {
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const fsp = fs.promises;
 const videos = require('./videos.js');
 const Copie = require('./copie.js');
 const Reseau = require('./reseau.js');
+const Langues = require('./langues.js');
 const { ouvre } = require('./ouverture.js');
 
 let autoUpdater = null;
@@ -89,12 +89,27 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   const R = readSettingsSafe(REG);
   if (!R.deviceId) R.deviceId = crypto.randomBytes(16).toString('hex');
   if (!R.installedAt) R.installedAt = Date.now();
+  if (!R.langue) R.langue = app.getLocale().slice(0, 2).toLowerCase() || 'fr';
+  const langue = () => ({ langue: R.langue, mots: Langues.table(R.langue) });
+  const dit = (fr) => Langues.table(R.langue)[fr] || fr;
   const today = DAY_KEY();
   const isFirstOpenOfDay = R.lastOpenDay !== today;
   const isVeryFirstOpen = !R.firstOpenSent;
   R.lastOpenDay = today;
 
-  const garde = () => fsp.writeFile(REG, JSON.stringify(R)).catch(() => {});
+  // Écrit d'un coup, à côté puis renommé : l'écriture directe, coupée par la fermeture, laissait un fichier vide
+  let mg = 0;
+  const gardeVite = () => {
+    clearTimeout(mg);
+    mg = 0;
+    try {
+      fs.writeFileSync(REG + '.tmp', JSON.stringify(R));
+      fs.renameSync(REG + '.tmp', REG);
+    } catch {}
+  };
+  const garde = () => {
+    mg ||= setTimeout(gardeVite, 300);
+  };
   garde();
 
   const ORI = new URL(site).origin;
@@ -117,6 +132,8 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
     minWidth: 420,
     minHeight: 520,
     show: false,
+    // Invisible jusqu'à la fin de l'ouverture : le site se dessine derrière, sans se voir (voir ouverture.js)
+    opacity: 0,
     frame: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     backgroundColor: '#0b0b0f',
@@ -190,7 +207,7 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   const montreBandeau = (v) =>
     w
       .executeJavaScript(
-        `(()=>{${bandeau};CeamoraBandeau({enLigne:${v},accent:${JSON.stringify(R.accent || '#ff6a4d')}})})()`,
+        `(()=>{${bandeau};CeamoraBandeau({enLigne:${v},accent:${JSON.stringify(R.accent || '#ff6a4d')},texte:${JSON.stringify(dit(v ? 'De retour en ligne' : 'Hors ligne, tu peux continuer ce qui est déjà ouvert'))}})})()`,
       )
       .catch(() => {});
 
@@ -242,7 +259,14 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   );
 
   // Titlebar IPC
-  ipcMain.handle('bar:state', () => ({ online: reseau.enLigne, platform: process.platform }));
+  ipcMain.handle('bar:state', () => ({ online: reseau.enLigne, platform: process.platform, langue: langue() }));
+  ipcMain.on('app:langue', (e, l) => {
+    if (e.sender !== w || !/^[a-z]{2}$/.test(l) || l === R.langue) return;
+    R.langue = l;
+    garde();
+    if (!barW.isDestroyed()) barW.send('bar:langue', langue());
+    menusSysteme();
+  });
   ipcMain.on('bar:action', (e, action) => {
     if (e.sender !== barW) return;
     if (action === 'back') {
@@ -253,8 +277,8 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
       else w.executeJavaScript('history.forward()').catch(() => {});
     } else if (action === 'reload') {
       w.reload();
-    } else if (action === 'videos') {
-      versHL(true);
+    } else if (action === 'downloads') {
+      versRoute('/offline');
     } else if (action === 'minimize') {
       f.minimize();
     } else if (action === 'maximize') {
@@ -272,7 +296,7 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
       return g(...x);
     });
 
-  sur('infos', () => ({ enLigne: reseau.enLigne, accent: R.accent, choisi }));
+  sur('infos', () => ({ enLigne: reseau.enLigne, accent: R.accent, choisi, ...langue() }));
   sur('reessaie', () => reseau.verifie());
   sur('entre', () => versSite());
   sur('v:liste', () => videos.liste());
@@ -293,6 +317,9 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   ipcMain.handle('desktop:check-updates', async () => {
     if (!autoUpdater || !app.isPackaged) {
       return { ok: false, message: 'Vérification disponible dans la version installée.' };
+    }
+    if (process.platform === 'darwin') {
+      return { ok: false, message: 'Sur Mac, télécharge la nouvelle version sur cette page.' };
     }
     try {
       const res = await autoUpdater.checkForUpdates();
@@ -337,8 +364,34 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
     }
   });
 
+  // Connexion Google : Google la refuse dans une application. Elle se fait dans le navigateur, puis revient ici
+  // par ceamora://connexion-google. Le site vérifie lui-même la réponse (state et nonce gardés dans sa session).
+  let departGoogle = null;
+  const connexionGoogle = (adresse) => {
+    const u = new URL(adresse);
+    const state = u.searchParams.get('state') || '';
+    if (!/^[0-9a-f]{16,}$/i.test(state)) return;
+    departGoogle = { state, fin: Date.now() + 10 * 60_000 };
+    u.searchParams.set('state', `${state}.app`);
+    shell.openExternal(u.href);
+    w.executeJavaScript("window.dispatchEvent(new CustomEvent('ceamora:connexion-navigateur'))").catch(() => {});
+  };
+  const retourGoogle = (u) => {
+    const r = new URLSearchParams(u.hash.slice(1));
+    const attendu = departGoogle;
+    if (!attendu || Date.now() > attendu.fin || r.get('state') !== `${attendu.state}.app`) return;
+    departGoogle = null;
+    r.set('state', attendu.state);
+    w.loadURL(`${ORI}/connexion-google.html#${r}`).catch(() => {});
+  };
+
   // Security: domain lock, deny popups, external https links open in default browser
   w.on('will-navigate', (e, u) => {
+    if (u.startsWith('https://accounts.google.com/o/oauth2/')) {
+      e.preventDefault();
+      connexionGoogle(u);
+      return;
+    }
     if (!u.startsWith(ORI) && !u.startsWith('file:')) e.preventDefault();
   });
   w.setWindowOpenHandler(({ url }) => {
@@ -368,7 +421,11 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   };
   f.on('move', saveBounds);
   f.on('resize', saveBounds);
-  f.on('close', saveBounds);
+  f.on('close', () => {
+    saveBounds();
+    gardeVite();
+  });
+  app.on('before-quit', gardeVite);
 
   // Keyboard shortcuts
   w.on('before-input-event', (event, input) => {
@@ -400,20 +457,22 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   bindMedia('MediaNextTrack', 'next');
   bindMedia('MediaPreviousTrack', 'prev');
 
-  // Windows Jump List & Thumbnail toolbar
+  // Windows Jump List & Thumbnail toolbar, dans la langue du site
+  function menusSysteme() {
   if (process.platform === 'win32') {
     try {
       app.setUserTasks([
-        { program: process.execPath, arguments: '--go=/', iconPath: process.execPath, iconIndex: 0, title: 'Reprendre', description: 'Reprendre la lecture sur Ceamora' },
-        { program: process.execPath, arguments: '--go=/search', iconPath: process.execPath, iconIndex: 0, title: 'Rechercher', description: 'Rechercher un film, une série ou un manga' },
-        { program: process.execPath, arguments: '--go=/favs', iconPath: process.execPath, iconIndex: 0, title: 'Ma liste', description: 'Ouvrir ta liste Ceamora' },
-        { program: process.execPath, arguments: '--videos', iconPath: process.execPath, iconIndex: 0, title: 'Mes vidéos', description: 'Lire tes vidéos hors ligne' },
+        { program: process.execPath, arguments: '--go=/', iconPath: process.execPath, iconIndex: 0, title: dit('Reprendre'), description: 'Ceamora' },
+        { program: process.execPath, arguments: '--go=/search', iconPath: process.execPath, iconIndex: 0, title: dit('Rechercher'), description: 'Ceamora' },
+        { program: process.execPath, arguments: '--go=/favs', iconPath: process.execPath, iconIndex: 0, title: dit('Ma liste'), description: 'Ceamora' },
+        { program: process.execPath, arguments: '--go=/offline', iconPath: process.execPath, iconIndex: 0, title: dit('Téléchargements'), description: dit('Films, épisodes et mangas téléchargés') },
+        { program: process.execPath, arguments: '--videos', iconPath: process.execPath, iconIndex: 0, title: dit('Mes vidéos'), description: dit('Tes fichiers se lisent ici, avec ou sans connexion.') },
       ]);
       const ico = fs.existsSync(iconFile) ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty();
       f.setThumbarButtons([
-        { tooltip: 'Précédent', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'prev') },
-        { tooltip: 'Lecture / Pause', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'play-pause') },
-        { tooltip: 'Suivant', icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'next') },
+        { tooltip: dit('Précédent'), icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'prev') },
+        { tooltip: dit('Lecture / Pause'), icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'play-pause') },
+        { tooltip: dit('Suivant'), icon: ico, click: () => !w.isDestroyed() && w.send('desktop:media-key', 'next') },
       ]);
     } catch {}
   }
@@ -423,14 +482,17 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
     try {
       app.dock.setMenu(
         Menu.buildFromTemplate([
-          { label: 'Reprendre', click: () => versRoute('/') },
-          { label: 'Rechercher', click: () => versRoute('/search') },
-          { label: 'Ma liste', click: () => versRoute('/favs') },
-          { label: 'Mes vidéos', click: () => versHL(true) },
+          { label: dit('Reprendre'), click: () => versRoute('/') },
+          { label: dit('Rechercher'), click: () => versRoute('/search') },
+          { label: dit('Ma liste'), click: () => versRoute('/favs') },
+          { label: dit('Téléchargements'), click: () => versRoute('/offline') },
+          { label: dit('Mes vidéos'), click: () => versHL(true) },
         ]),
       );
     } catch {}
   }
+  }
+  menusSysteme();
 
   // Error & crash recovery
   w.on('did-fail-load', async (_e, code, _d, _u, main) => {
@@ -451,7 +513,8 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
   });
 
   // Auto-updater (launch + every 4 hours when packaged)
-  if (autoUpdater && app.isPackaged) {
+  // Sur Mac, une application non signée par Apple ne peut pas se mettre à jour toute seule
+  if (autoUpdater && app.isPackaged && process.platform !== 'darwin') {
     const updaterLog = path.join(app.getPath('userData'), 'updater.log');
     const logUpd = (msg) => {
       try {
@@ -520,16 +583,41 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
     copie.enregistre();
   });
 
-  await barView.webContents.loadFile(BAR_HTML).catch(() => {});
-  const v = await reseau.verifie();
-  v || (await copie.existe()) ? versSite() : versHL();
-
-  await ouvre(f, {
-    accent: v ? R.accent || '#ff6a4d' : '#5f7698',
+  // L'ouverture part tout de suite ; la barre, le site et le réseau se préparent pendant qu'elle joue
+  const ouverture = ouvre(f, {
+    accent: R.accent || '#ff6a4d',
     rapide: !isFirstOpenOfDay,
     hautBarre: BAR_HEIGHT,
     siteView,
   });
+  barView.webContents.loadFile(BAR_HTML).catch(() => {});
+  versSite();
+  const v = await reseau.verifie();
+  if (!v) await ((await copie.existe()) ? versSite() : versHL());
+  await ouverture;
+
+  // Une fois l'application ouverte et tranquille, elle garde tout le site pour marcher sans internet
+  const gardeLeSite = async () => {
+    if (w.isDestroyed()) return;
+    if (!reseau.enLigne) return setTimeout(gardeLeSite, 60_000);
+    try {
+      const r = await w.session.fetch(`${ORI}/applications/infos.json`, { cache: 'no-store' });
+      const infos = r.ok && /json/.test(r.headers.get('content-type') || '') ? await r.json().catch(() => null) : null;
+      let liste = (infos?.maj?.fichiers || []).map((x) => x.path);
+      // Un site plus ancien n'a pas cette liste : celle de son mode hors ligne la remplace
+      if (!liste.length) {
+        const sw = await w.session.fetch(`${ORI}/sw.js`, { cache: 'no-store' });
+        liste = [...(await sw.text()).matchAll(/url:"([^"]+)"/g)].map((x) => x[1]);
+      }
+      const fichiers = liste.filter((x) => /^(assets|ceamora)\/|^[\w.-]+\.(js|css|png|svg|ico)$/.test(x));
+      // le programme d'abord, les images ensuite
+      const rang = (x) => (/\.(js|css)$/.test(x) ? 0 : 1);
+      await copie.complete(fichiers.sort((x, y) => rang(x) - rang(y)).map((x) => `/${x}`));
+    } catch {
+      setTimeout(gardeLeSite, 10 * 60_000);
+    }
+  };
+  setTimeout(gardeLeSite, 25_000);
 
   pretMain = true;
   if (!v && !surHL()) montreBandeau(false);
@@ -606,6 +694,7 @@ exports.lance = async function ({ site, sonde, intervalles } = {}) {
           w.send('desktop:auth-code', code);
         }
       }
+      if (u.protocol === 'ceamora:' && u.hostname === 'connexion-google' && !w.isDestroyed()) retourGoogle(u);
     } catch {}
   };
 
