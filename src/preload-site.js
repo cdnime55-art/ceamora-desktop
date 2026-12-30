@@ -2,10 +2,16 @@
    et l'application est prévenue du vrai chargement, puis de l'endroit exact du logo du menu. */
 const { ipcRenderer: i, contextBridge } = require('electron');
 
-if (process.isMainFrame && i.sendSync('ouv:premier')) {
+// La vue naît sur une page vide : elle ne doit pas prendre la place du vrai premier chargement (l'ouverture attendait alors 12 s)
+if (process.isMainFrame && /^(https?|file):$/.test(location.protocol) && i.sendSync('ouv:premier')) {
+  // L'intro du site travaillait cachée derrière l'ouverture, pour rien : on la dit déjà vue
+  try {
+    sessionStorage.setItem('ceamora-intro', '1');
+    localStorage.setItem('ceamora-intro-done', String(Date.now()));
+  } catch {}
   let dit = 0;
   let st;
-  const css = '#ceamora-intro{opacity:0!important}ceamora-logo[wordmark]{visibility:visible!important}';
+  const css = '#ceamora-intro{opacity:0!important;pointer-events:none!important}ceamora-logo[wordmark]{visibility:visible!important}';
   const film = () => {
     try {
       const c = document.documentElement.style.getPropertyValue('--film').trim() || localStorage.getItem('ceamora-film');
@@ -14,18 +20,25 @@ if (process.isMainFrame && i.sendSync('ouv:premier')) {
       return null;
     }
   };
+  // Le logo que l'on voit vraiment : sur l'accueil, c'est le nom complet, et le C seul du menu est transparent
+  const cadreLogo = () => {
+    let choix = null;
+    for (const L of document.querySelectorAll('ceamora-logo')) {
+      const r = (L.shadowRoot?.querySelector('svg') || L).getBoundingClientRect();
+      if (r.width <= 10 || r.top < 0 || r.top >= innerHeight || r.left < 0 || r.left >= innerWidth) continue;
+      let vu = 1;
+      for (let e = L; e && e.nodeType === 1; e = e.parentElement) vu *= +getComputedStyle(e).opacity;
+      if (vu < 0.5) continue;
+      const c = { x: r.x, y: r.y, l: r.width, h: r.height, mot: L.hasAttribute('wordmark') };
+      if (c.mot) return c;
+      choix ||= c;
+    }
+    return choix;
+  };
   const pret = () => {
     if (dit) return;
     dit = 1;
-    setTimeout(() => {
-      const L = document.querySelector('ceamora-logo');
-      const r = L && (L.shadowRoot?.querySelector('svg') || L).getBoundingClientRect();
-      const ok = r && r.width > 10 && r.top >= 0 && r.top < innerHeight;
-      i.send('ouv:pret', {
-        accent: film(),
-        cible: ok ? { x: r.x, y: r.y, l: r.width, h: r.height, mot: L.hasAttribute('wordmark') } : null,
-      });
-    }, 60);
+    i.send('ouv:pret', { accent: film(), cible: cadreLogo() });
   };
   const suit = () => {
     st = document.createElement('style');
@@ -34,12 +47,17 @@ if (process.isMainFrame && i.sendSync('ouv:premier')) {
     const vu = new WeakSet();
     const voit = () => {
       const e = document.getElementById('ceamora-intro');
+      // Le menu est dessiné : l'application peut s'ouvrir. (Une minuterie attendait 2 s de plus, la page étant occupée.)
+      if (!e && !dit && cadreLogo()) pret();
       if (!e || vu.has(e)) return;
       vu.add(e);
+      let attend;
       const lit = () => {
         const p = +e.getAttribute('aria-valuenow') / 100 || 0;
         i.send('ouv:progres', p);
         if (p >= 1) pret();
+        // l'accueil est connu (30 %) : les dernières affiches finissent d'arriver sans retenir l'ouverture
+        else if (p >= 0.3) attend ||= setTimeout(pret, 1200);
       };
       new MutationObserver(lit).observe(e, { attributes: true, attributeFilter: ['aria-valuenow'] });
       lit();
@@ -55,13 +73,16 @@ if (process.isMainFrame && i.sendSync('ouv:premier')) {
           suit();
         }
       }).observe(document, { childList: true });
-  addEventListener('load', () =>
+  // page sans menu (hors ligne, retour de connexion…) : on n'attend pas plus
+  const sansIntro = (ms) => () =>
     setTimeout(() => {
       if (!document.getElementById('ceamora-intro')) pret();
-    }, 150),
-  );
+    }, ms);
+  addEventListener('load', sansIntro(1500));
   i.once('ouv:finie', () => {
-    setTimeout(() => st?.remove(), document.getElementById('ceamora-intro') ? 4000 : 0);
+    // l'intro du site reste cachée jusqu'à ce qu'elle soit vraiment finie
+    const libere = () => (document.getElementById('ceamora-intro') ? setTimeout(libere, 500) : st?.remove());
+    libere();
     window.dispatchEvent(new CustomEvent('ceamora:intro-end'));
   });
 }
@@ -146,6 +167,23 @@ if (process.isMainFrame && location.protocol !== 'file:') {
       }
     });
   } catch {}
+}
+
+/* la langue du site devient celle de la barre du haut. La page naît en français puis change : on attend qu'elle se fixe */
+if (process.isMainFrame && /^https?:$/.test(location.protocol)) {
+  let av = '';
+  let mt;
+  const suis = () => {
+    clearTimeout(mt);
+    mt = setTimeout(() => {
+      const l = document.documentElement.lang.slice(0, 2).toLowerCase();
+      if (l && l !== av) i.send('app:langue', (av = l));
+    }, 1200);
+  };
+  addEventListener('DOMContentLoaded', () => {
+    suis();
+    new MutationObserver(suis).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  });
 }
 
 /* erreur de chargement dans le site : on vérifie tout de suite le réseau */

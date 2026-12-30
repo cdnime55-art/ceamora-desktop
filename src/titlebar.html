@@ -50,6 +50,18 @@
     padding: 0 8px 0 2px;
     pointer-events: none;
   }
+  .beta {
+    margin: 0 4px 0 -3px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: #ff6a4d;
+    color: #1a0703;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.3;
+    pointer-events: none;
+  }
   .dot {
     width: 7px;
     height: 7px;
@@ -134,6 +146,7 @@
   <div class="bar" id="dragBar">
     <div class="grp">
       <span class="brand">Ceamora</span>
+      <span class="beta">BÊTA</span>
       <button id="btnBack" title="Retour (Alt + ←)" aria-label="Retour">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
       </button>
@@ -146,9 +159,9 @@
     </div>
 
     <div class="grp">
-      <button id="btnVideos" class="vid" title="Ouvrir Mes vidéos hors ligne">
-        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>
-        <span>Mes vidéos</span>
+      <button id="btnDownloads" class="vid" title="Films, épisodes et mangas téléchargés">
+        <svg viewBox="0 0 24 24"><path d="M12 4v11M7.500 10.500L12 15l4.500-4.500M5 20h14"/></svg>
+        <span>Téléchargements</span>
       </button>
       <div class="net" id="netBadge" title="État de la connexion">
         <span class="dot" id="netDot"></span>
@@ -175,7 +188,7 @@
       $('btnBack').onclick = () => api.action('back');
       $('btnForward').onclick = () => api.action('forward');
       $('btnReload').onclick = () => api.action('reload');
-      $('btnVideos').onclick = () => api.action('videos');
+      $('btnDownloads').onclick = () => api.action('downloads');
       $('btnMin').onclick = () => api.action('minimize');
       $('btnMax').onclick = () => api.action('maximize');
       $('btnClose').onclick = () => api.action('close');
@@ -183,12 +196,37 @@
         if (e.target.closest('button')) return;
         api.action('maximize');
       };
+      // Les textes français servent de clés ; la langue est celle du site
+      let mots = {};
+      let enLigne = true;
+      const dit = (fr) => mots[fr] || fr;
+      const touches = { btnBack: 'Alt + ←', btnForward: 'Alt + →', btnReload: 'Ctrl+R' };
+      const depart = [...document.querySelectorAll('button,.net')].map((e) => ({
+        e,
+        titre: e.title.replace(/ \(.*\)$/, ''),
+        nom: e.getAttribute('aria-label'),
+        texte: e.classList.contains('vid') ? e.querySelector('span').textContent : '',
+      }));
       const setNet = (online) => {
+        enLigne = online;
         $('netDot').classList.toggle('off', !online);
-        $('netLabel').textContent = online ? 'En ligne' : 'Hors ligne';
+        $('netLabel').textContent = dit(online ? 'En ligne' : 'Hors ligne');
       };
+      const setLangue = (l) => {
+        if (!l || !l.mots) return;
+        mots = l.mots;
+        document.documentElement.lang = l.langue;
+        for (const d of depart) {
+          d.e.title = dit(d.titre) + (touches[d.e.id] ? ` (${touches[d.e.id]})` : '');
+          if (d.nom) d.e.setAttribute('aria-label', dit(d.nom));
+          if (d.texte) d.e.querySelector('span').textContent = dit(d.texte);
+        }
+        setNet(enLigne);
+      };
+      api.onLangue(setLangue);
       api.onNetwork(setNet);
       api.getState().then((s) => {
+        if (s) setLangue(s.langue);
         if (s && typeof s.online === 'boolean') setNet(s.online);
       }).catch(() => {});
     }
