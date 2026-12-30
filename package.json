@@ -1,7 +1,7 @@
 {
   "name": "ceamora-desktop",
   "productName": "Ceamora",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Application de bureau Ceamora pour Windows et macOS avec ouverture animée et mode hors ligne.",
   "main": "src/main.js",
   "author": "Ceamora",
@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --check src/main.js && node --check src/application.js && node --check src/ouverture.js && node --check src/copie.js && node --check src/reseau.js && node --check src/videos.js && node --check src/preload-site.js && node --check src/preload-titlebar.js",
+    "test": "node --check src/main.js && node --check src/application.js && node --check src/ouverture.js && node --check src/copie.js && node --check src/reseau.js && node --check src/videos.js && node --check src/preload-site.js && node --check src/preload-titlebar.js && node --check src/langues.js",
     "dist:win": "electron-builder --win --x64 --publish never",
     "dist:mac": "electron-builder --mac --universal --publish never",
     "release:win": "electron-builder --win --x64 --publish always",
@@ -30,7 +30,9 @@
     "protocols": [
       {
         "name": "Ceamora",
-        "schemes": ["ceamora"]
+        "schemes": [
+          "ceamora"
+        ]
       }
     ],
     "files": [
@@ -51,7 +53,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "Ceamora-Setup-${version}.${ext}"
@@ -64,23 +68,31 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Ceamora",
-      "installerLanguages": ["fr_FR", "en_US"],
+      "installerLanguages": [
+        "fr_FR",
+        "en_US"
+      ],
       "language": "1036",
       "deleteAppDataOnUninstall": false
     },
     "mac": {
       "icon": "icones/icone-mac-1024.png",
       "category": "public.app-category.entertainment",
-      "hardenedRuntime": true,
+      "identity": "-",
+      "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "target": [
         {
           "target": "dmg",
-          "arch": ["universal"]
+          "arch": [
+            "universal"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["universal"]
+          "arch": [
+            "universal"
+          ]
         }
       ],
       "artifactName": "Ceamora-${version}-universal.${ext}"
